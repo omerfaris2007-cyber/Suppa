@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Circuit Maze - Supaplex Inspired Playable Level</title>
+<style>
+  :root { --tile: 32px; --bg:#06150b; --panel:#111; --green:#0b3b1f; --line:#33aa66; --metal:#9aa0a6; }
+  html, body { height:100%; margin:0; background:#050607; color:#e8f7ee; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  body { display:flex; align-items:center; justify-content:center; }
+  .wrap { display:grid; grid-template-columns:auto 250px; gap:18px; padding:18px; }
+  canvas { image-rendering: pixelated; background:#092012; border:4px solid #6f7479; box-shadow:0 0 0 2px #20242a, 0 12px 40px #000; }
+  .panel { border:4px solid #4d5358; background:linear-gradient(#181b1f,#0c0f12); padding:16px; box-shadow:0 12px 40px #000; }
+  h1 { margin:0 0 10px; font-size:22px; color:#7dff96; letter-spacing:1px; text-shadow:0 0 8px #00ff44; }
+  .stat { margin:12px 0; padding:10px; background:#050607; border:2px solid #31363b; font-size:16px; }
+  .stat b { color:#5ef0ff; }
+  .help { margin-top:14px; font-size:13px; line-height:1.45; color:#cbd5d1; }
+  button { width:100%; margin-top:12px; padding:10px; font:inherit; color:#111; background:#7dff96; border:0; cursor:pointer; font-weight:bold; }
+  button:hover { filter:brightness(1.15); }
+  .msg { min-height:44px; color:#ffd36b; }
+  @media (max-width: 980px) { .wrap { grid-template-columns:1fr; transform:scale(.92); } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <canvas id="game" width="640" height="512" aria-label="Playable circuit maze game"></canvas>
+  <aside class="panel">
+    <h1>CIRCUIT MAZE</h1>
+    <div class="stat">LEVEL <b>001</b></div>
+    <div class="stat">INFOTRONS <b id="inf">0 / 0</b></div>
+    <div class="stat">TIME <b id="time">000</b></div>
+    <div class="stat">STATUS <b id="status">READY</b></div>
+    <div class="msg" id="msg">Collect all red infotrons, then reach the green exit.</div>
+    <button onclick="resetGame()">Restart Level</button>
+    <div class="help">
+      <b>Controls</b><br>
+      Arrow keys / WASD: move<br>
+      R: restart<br><br>
+      <b>Rules</b><br>
+      Gray chips are walls. Silver disks fall like rocks. Push one disk left/right if space is clear. Falling disks are dangerous.
+    </div>
+  </aside>
+</div>
+<script>
+const TILE = 32;
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const infEl = document.getElementById('inf');
+const timeEl = document.getElementById('time');
+const statusEl = document.getElementById('status');
+const msgEl = document.getElementById('msg');
+
+// Legend: # wall, . PCB/empty, o rock, * infottron, P player, E exit, X locked exit
+const LEVEL = [
+"####################",
+"#P..*....o....*....#",
+"#..###..####..###..#",
+"#..o....*..o.......#",
+"#..##.#####.##.##..#",
+"#......o....*..o...#",
+"#.####...##..####..#",
+"#.*....o....*......#",
+"#..##.######.##.####",
+"#....*....o.....*..#",
+"####.###..####.##..#",
+"#......o....*......#",
+"#..#####.######.##.#",
+"#.*......o.....*..E#",
+"#....o......###....#",
+"####################"
+];
+let grid, player, totalInf, gotInf, startTime, won, dead, animTick;
+
+function resetGame(){
+  grid = LEVEL.map(row => row.split(''));
+  totalInf = 0; gotInf = 0; won = false; dead = false; animTick = 0;
+  for (let y=0; y<grid.length; y++) for (let x=0; x<grid[y].length; x++) {
+    if (grid[y][x] === 'P') { player = {x,y}; grid[y][x] = '.'; }
+    if (grid[y][x] === '*') totalInf++;
+  }
+  startTime = Date.now();
+  statusEl.textContent = 'READY';
+  msgEl.textContent = 'Collect all red infotrons, then reach the green exit.';
+  draw();
+}
+
+function inside(x,y){ return y>=0 && y<grid.length && x>=0 && x<grid[0].length; }
+function solid(ch){ return ch === '#' || ch === 'o'; }
+function movePlayer(dx,dy){
+  if (won || dead) return;
+  const nx = player.x + dx, ny = player.y + dy;
+  if (!inside(nx,ny)) return;
+  const t = grid[ny][nx];
+  if (t === '#') return;
+  if (t === 'o') {
+    if (dy !== 0) return;
+    const bx = nx + dx;
+    if (inside(bx,ny) && grid[ny][bx] === '.') {
+      grid[ny][bx] = 'o'; grid[ny][nx] = '.';
+    } else return;
+  }
+  if (t === '*') { gotInf++; grid[ny][nx] = '.'; msgEl.textContent = 'Infotron collected.'; }
+  if (t === 'E') {
+    if (gotInf >= totalInf) { won = true; statusEl.textContent = 'COMPLETE'; msgEl.textContent = 'Level complete.'; }
+    else { msgEl.textContent = 'Exit is locked until all infotrons are collected.'; return; }
+  }
+  player.x = nx; player.y = ny;
+  updateRocks(); draw();
+}
+
+function updateRocks(){
+  // Bottom-up gravity. Falling rock kills Murphy if it lands on him.
+  for (let y=grid.length-2; y>=1; y--) {
+    for (let x=1; x<grid[0].length-1; x++) {
+      if (grid[y][x] !== 'o') continue;
+      if (grid[y+1][x] === '.') { grid[y+1][x] = 'o'; grid[y][x] = '.'; if (player.x===x && player.y===y+1) kill(); }
+      else if ((grid[y+1][x] === 'o' || grid[y+1][x] === '#') && grid[y][x-1] === '.' && grid[y+1][x-1] === '.') { grid[y+1][x-1]='o'; grid[y][x]='.'; if (player.x===x-1 && player.y===y+1) kill(); }
+      else if ((grid[y+1][x] === 'o' || grid[y+1][x] === '#') && grid[y][x+1] === '.' && grid[y+1][x+1] === '.') { grid[y+1][x+1]='o'; grid[y][x]='.'; if (player.x===x+1 && player.y===y+1) kill(); }
+    }
+  }
+}
+function kill(){ dead = true; statusEl.textContent = 'CRASH'; msgEl.textContent = 'Murphy was hit by a falling disk. Press R to restart.'; }
+
+function drawPCB(x,y){
+  ctx.fillStyle = '#0a2b16'; ctx.fillRect(x,y,TILE,TILE);
+  ctx.strokeStyle = 'rgba(91,255,135,.28)'; ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(x+4,y+8); ctx.lineTo(x+20,y+8); ctx.lineTo(x+20,y+22); ctx.lineTo(x+30,y+22);
+  ctx.moveTo(x+6,y+27); ctx.lineTo(x+15,y+27); ctx.lineTo(x+15,y+14); ctx.lineTo(x+27,y+14);
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(255,215,88,.55)';
+  ctx.fillRect(x+7,y+7,3,3); ctx.fillRect(x+24,y+13,3,3); ctx.fillRect(x+18,y+25,3,3);
+}
+function drawWall(x,y){
+  const g = ctx.createLinearGradient(x,y,x+TILE,y+TILE); g.addColorStop(0,'#bcc4cb'); g.addColorStop(.45,'#7c858d'); g.addColorStop(1,'#4d5359');
+  ctx.fillStyle = g; ctx.fillRect(x+1,y+1,TILE-2,TILE-2);
+  ctx.strokeStyle = '#e2e7eb'; ctx.strokeRect(x+4,y+4,TILE-8,TILE-8);
+  ctx.strokeStyle = '#3c4248'; ctx.strokeRect(x+1,y+1,TILE-2,TILE-2);
+  ctx.beginPath(); ctx.moveTo(x+8,y+18); ctx.lineTo(x+24,y+18); ctx.moveTo(x+16,y+7); ctx.lineTo(x+16,y+25); ctx.stroke();
+}
+function drawRock(x,y){
+  const cx=x+16, cy=y+16; const r=12;
+  const g = ctx.createRadialGradient(cx-5,cy-6,2,cx,cy,r); g.addColorStop(0,'#fff'); g.addColorStop(.35,'#aeb5ba'); g.addColorStop(1,'#222');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx,cy,r,0,Math.PI*2); ctx.fill();
+  ctx.strokeStyle = '#d5dde2'; ctx.stroke();
+}
+function drawInfotron(x,y){
+  const cx=x+16, cy=y+16;
+  ctx.save(); ctx.translate(cx,cy); ctx.rotate(animTick/20);
+  ctx.fillStyle = '#ff2d2d';
+  for(let i=0;i<6;i++){ ctx.rotate(Math.PI/3); ctx.beginPath(); ctx.ellipse(0,-8,5,9,0,0,Math.PI*2); ctx.fill(); }
+  ctx.fillStyle = '#fff4c2'; ctx.beginPath(); ctx.arc(0,0,4,0,Math.PI*2); ctx.fill();
+  ctx.restore();
+  ctx.shadowBlur = 10; ctx.shadowColor = '#ff4444'; ctx.strokeStyle = '#ffbbbb'; ctx.strokeRect(x+7,y+7,18,18); ctx.shadowBlur=0;
+}
+function drawExit(x,y){
+  ctx.fillStyle = gotInf>=totalInf ? '#38ff3e' : '#225522'; ctx.fillRect(x+4,y+4,24,24);
+  ctx.strokeStyle = '#c9ffc9'; ctx.strokeRect(x+4,y+4,24,24);
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 22px monospace'; ctx.fillText('>', x+10, y+24);
+}
+function drawPlayer(){
+  const x=player.x*TILE, y=player.y*TILE, cx=x+16, cy=y+16;
+  const g = ctx.createRadialGradient(cx-5,cy-7,3,cx,cy,15); g.addColorStop(0,'#ffb1a8'); g.addColorStop(.35,'#ff2727'); g.addColorStop(1,'#9b0000');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx,cy,14,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(cx-5,cy-4,4,0,Math.PI*2); ctx.arc(cx+5,cy-4,4,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#111'; ctx.beginPath(); ctx.arc(cx-4,cy-3,2,0,Math.PI*2); ctx.arc(cx+4,cy-3,2,0,Math.PI*2); ctx.fill();
+  ctx.strokeStyle = '#330'; ctx.beginPath(); ctx.arc(cx,cy+2,7,0,Math.PI); ctx.stroke();
+}
+function draw(){
+  animTick++;
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  for (let y=0; y<grid.length; y++) for (let x=0; x<grid[y].length; x++) {
+    drawPCB(x*TILE,y*TILE);
+    const ch = grid[y][x];
+    if (ch === '#') drawWall(x*TILE,y*TILE);
+    if (ch === 'o') drawRock(x*TILE,y*TILE);
+    if (ch === '*') drawInfotron(x*TILE,y*TILE);
+    if (ch === 'E') drawExit(x*TILE,y*TILE);
+  }
+  drawPlayer();
+  infEl.textContent = gotInf + ' / ' + totalInf;
+  timeEl.textContent = String(Math.floor((Date.now()-startTime)/1000)).padStart(3,'0');
+}
+
+document.addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (['arrowup','arrowdown','arrowleft','arrowright','w','a','s','d','r'].includes(k)) e.preventDefault();
+  if (k === 'r') return resetGame();
+  if (k === 'arrowup' || k === 'w') movePlayer(0,-1);
+  if (k === 'arrowdown' || k === 's') movePlayer(0,1);
+  if (k === 'arrowleft' || k === 'a') movePlayer(-1,0);
+  if (k === 'arrowright' || k === 'd') movePlayer(1,0);
+});
+setInterval(()=>{ if(!won && !dead) { updateRocks(); draw(); } else draw(); }, 350);
+resetGame();
+</script>
+</body>
+</html>
